@@ -3,6 +3,12 @@
 Uses Strands SDK HookProvider + the before-tool-call events so the runtime (not
 the LLM) controls which user_id is sent to every user-scoped Gateway tool. See
 utils.hook_events for why more than one event type is registered.
+
+Gateway tools now take the customer only from the verified
+``x-customer-identity-assertion`` header and discard an argument ``user_id``
+(gateway/layers/identity/python/customer_identity.py), so this hook is a
+secondary agent-side layer: it keeps any ``user_id`` that appears in tool input
+(traces, tool-call cards, any future tool) equal to the verified ``sub``.
 """
 
 import logging
@@ -31,7 +37,14 @@ _IDENTITY_ARG_KEYS = ("user_id", "customer_jwt", "identity_context", "sub", "act
 
 
 class UserScopeHook(HookProvider):
-    """Force-injects verified user_id into MCP tool calls before dispatch."""
+    """Force-injects verified user_id into MCP tool calls before dispatch.
+
+    Secondary layer: the Gateway tools themselves take the customer from the
+    verified ``x-customer-identity-assertion`` header and ignore ``user_id`` in
+    their arguments. The hook keeps any ``user_id`` visible in tool input (traces,
+    tool-call cards, any future tool) equal to the verified ``sub``, so a
+    model-chosen value never appears to be acted on.
+    """
 
     def __init__(self, user_id: str) -> None:
         self._user_id = user_id

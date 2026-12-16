@@ -20,7 +20,8 @@ from mcp.client.streamable_http import streamablehttp_client
 from strands import Agent
 from strands.models import BedrockModel
 from strands.tools.mcp import MCPClient
-from utils.auth import extract_user_id_from_context, get_gateway_access_token
+from utils.auth import extract_customer_jwt_from_context, extract_user_id_from_context, get_gateway_access_token
+from utils.gateway_tools import gateway_request_headers
 from utils.heartbeat import with_heartbeat
 from utils.model_limits import clamp_max_tokens
 from utils.ssm import get_ssm_parameter
@@ -73,12 +74,15 @@ Output your synthesis as structured JSON:
 """
 
 
-def create_gateway_mcp_client(access_token: str) -> MCPClient:
+def create_gateway_mcp_client(access_token: str, customer_jwt: str = "") -> MCPClient:
     """
     Create MCP client for AgentCore Gateway with OAuth2 authentication.
 
     Args:
         access_token: Valid OAuth2 Bearer token for Gateway auth.
+        customer_jwt: The customer's JWT as verified by this runtime's JWT
+            authorizer, sent as the ``x-customer-identity-assertion`` header
+            so identity-bound tools re-verify it; ``""`` omits the header.
 
     Returns:
         MCPClient: Configured MCP client connected to the Gateway.
@@ -99,7 +103,7 @@ def create_gateway_mcp_client(access_token: str) -> MCPClient:
     print(f"[SYNTHESIZER] Gateway URL from SSM: {gateway_url}")
 
     gateway_client = MCPClient(
-        lambda: streamablehttp_client(url=gateway_url, headers={"Authorization": f"Bearer {access_token}"}),
+        lambda: streamablehttp_client(url=gateway_url, headers=gateway_request_headers(access_token, customer_jwt)),
         prefix="gateway",
     )
 
@@ -126,7 +130,7 @@ def _load_guardrail_config() -> dict | None:
     return None
 
 
-def create_synthesizer_agent(user_id: str, session_id: str) -> Agent:
+def create_synthesizer_agent(user_id: str, session_id: str, customer_jwt: str = "") -> Agent:
     """
     Create a synthesizer agent with Gateway MCP tools (kb_search) and memory.
 
@@ -138,6 +142,7 @@ def create_synthesizer_agent(user_id: str, session_id: str) -> Agent:
     Args:
         user_id: Authenticated user ID from JWT token.
         session_id: Session ID for conversation continuity.
+        customer_jwt: Verified customer JWT forwarded to the Gateway client.
 
     Returns:
         Agent: Configured Strands agent ready for invocation.
@@ -200,7 +205,7 @@ def create_synthesizer_agent(user_id: str, session_id: str) -> Agent:
         print(f"[SYNTHESIZER] Got access token: {access_token[:20]}...")
 
         print("[SYNTHESIZER] Step 2: Creating Gateway MCP client...")
-        gateway_client = create_gateway_mcp_client(access_token)
+        gateway_client = create_gateway_mcp_client(access_token, customer_jwt)
         print("[SYNTHESIZER] Gateway MCP client created successfully")
 
         print("[SYNTHESIZER] Step 3: Creating Synthesizer Agent with Gateway tools...")
@@ -256,11 +261,12 @@ async def agent_stream(payload, context: RequestContext):
 
     try:
         user_id = extract_user_id_from_context(context)
+        customer_jwt = extract_customer_jwt_from_context(context)
 
         print(f"[SYNTHESIZER STREAM] Starting for user: {user_id}, session: {session_id}")
         print(f"[SYNTHESIZER STREAM] Query: {user_query}")
 
-        agent = create_synthesizer_agent(user_id, session_id)
+        agent = create_synthesizer_agent(user_id, session_id, customer_jwt)
 
         synthesis_prompt = (
             f"Synthesize a comprehensive research report for the following. "

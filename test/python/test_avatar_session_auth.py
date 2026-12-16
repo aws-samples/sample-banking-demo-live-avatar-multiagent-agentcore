@@ -125,7 +125,7 @@ class TestSessionStartAuthFailure:
         monkeypatch.setattr(
             avatar_module,
             "create_gateway_mcp_client",
-            lambda _t: pytest.fail("must not reach gateway"),
+            lambda _t, **_kw: pytest.fail("must not reach gateway"),
         )
         monkeypatch.setattr(
             avatar_module,
@@ -206,7 +206,12 @@ class TestSessionStartAuthSuccess:
             return _FakeAgent(), "system-prompt"
 
         monkeypatch.setattr(avatar_module, "get_gateway_access_token", lambda: "fake-access-token")
-        monkeypatch.setattr(avatar_module, "create_gateway_mcp_client", lambda _t: object())
+
+        def _fake_gateway_client(_access_token, **kwargs):
+            captured["customer_jwt"] = kwargs.get("customer_jwt")
+            return object()
+
+        monkeypatch.setattr(avatar_module, "create_gateway_mcp_client", _fake_gateway_client)
         monkeypatch.setattr(avatar_module, "create_avatar_agent", _fake_create_agent)
         # Stand in for JWKS verification: signing a token the real user pool
         # would accept is out of scope here, so assert on what the handler does
@@ -226,3 +231,5 @@ class TestSessionStartAuthSuccess:
         # No 4401 close.
         assert ws.closed_with is None or ws.closed_with[0] != 4401
         assert captured.get("user_id") == "test-user"
+        # The verified token is what the Gateway client presents for the customer.
+        assert captured.get("customer_jwt") == token

@@ -74,7 +74,7 @@ def _plan_with(questions):
 
 def _collect(orch, monkeypatch, tool_names):
     """Run the parallel generator with fake workers and return its events."""
-    monkeypatch.setattr(orch, "_create_gateway_mcp_client", lambda _t: object())
+    monkeypatch.setattr(orch, "_create_gateway_mcp_client", lambda _t, **_kw: object())
     monkeypatch.setattr(orch, "_build_model", lambda *a, **k: object())
     monkeypatch.setattr(orch, "_create_agent", lambda *a, **k: FakeAgent(tool_names))
     monkeypatch.setattr(orch, "_payment_prompt_addendum", lambda: "")
@@ -187,7 +187,7 @@ def test_a_failed_section_says_so(orch, monkeypatch):
         def __call__(self, _prompt, **_kwargs):
             raise RuntimeError("gateway unavailable")
 
-    monkeypatch.setattr(orch, "_create_gateway_mcp_client", lambda _t: object())
+    monkeypatch.setattr(orch, "_create_gateway_mcp_client", lambda _t, **_kw: object())
     monkeypatch.setattr(orch, "_build_model", lambda *a, **k: object())
     monkeypatch.setattr(orch, "_create_agent", lambda *a, **k: Boom([]))
     monkeypatch.setattr(orch, "_payment_prompt_addendum", lambda: "")

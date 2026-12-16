@@ -8,9 +8,15 @@ worker — the browser never supplies its own `user_id`, which is what keeps
 per-caller tenant isolation trustworthy (the worker scopes gateway tools to this
 injected identity; see patterns/tavus-pipecat-agent/gateway_toolset.py).
 
+The verified id token itself is forwarded as `identity_context`. The worker
+presents it to the AgentCore Gateway in the `x-customer-identity-assertion`
+header, and each identity-bound tool verifies it again and takes the customer
+from its `sub`. A client-supplied `identity_context` is always replaced.
+
 Flow:
   browser (Cognito JWT)  ── POST /tavus-offer {requestData?} ──▶  this Lambda
-  this Lambda            ── POST {WORKER_CONNECT_URL} {..., requestData:{user_id, persona}} ──▶  worker (internal ALB)
+  this Lambda            ── POST {WORKER_CONNECT_URL}
+                            {..., body:{user_id, persona, identity_context}} ──▶  worker (internal ALB)
   worker                 ──▶ Daily room URL + short-lived token (or SDP answer)
   this Lambda            ──▶ browser (worker response verbatim)
 
@@ -52,6 +58,22 @@ def _claims(event: dict) -> dict:
     return event.get("requestContext", {}).get("authorizer", {}).get("claims", {}) or {}
 
 
+def _bearer_token(event: dict) -> str:
+    """Return the caller's id token from the Authorization header, or ""."""
+    if not isinstance(event, dict):
+        return ""
+    headers = event.get("headers") or {}
+    if not isinstance(headers, dict):
+        return ""
+    for name, value in headers.items():
+        if isinstance(name, str) and name.lower() == "authorization" and isinstance(value, str):
+            token = value.strip()
+            if token.startswith("Bearer "):
+                token = token[len("Bearer ") :].strip()
+            return token
+    return ""
+
+
 def handler(event, _context):
     try:
         sub = _claims(event).get("sub")
@@ -81,6 +103,15 @@ def handler(event, _context):
             "user_id": sub,
             "persona": client_request.get("persona", client_body.get("persona", DEFAULT_PERSONA)),
         }
+        # API Gateway's Cognito authorizer already verified this id token. It is
+        # forwarded so the worker can present it to the AgentCore Gateway, where
+        # each identity-bound tool verifies it again. A client-supplied value
+        # never survives: it is dropped first and only the verified token is set.
+        # The token is a credential, so it is never logged.
+        session_body.pop("identity_context", None)
+        token = _bearer_token(event)
+        if token:
+            session_body["identity_context"] = token
 
         # Pipecat's Daily runner expects `/start` with a `createDailyRoom` flag
         # and the per-session data under `body`. It returns {dailyRoom, dailyToken}.

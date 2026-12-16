@@ -215,13 +215,15 @@ class _FactorySpies:
         self.token_calls = 0
         self.client_calls = 0
         self.model_calls = 0
+        self.customer_jwts: list[str] = []
 
     def token_provider(self) -> str:
         self.token_calls += 1
         return "fraud-token"
 
-    def client_factory(self, access_token: str):  # noqa: ARG002
+    def client_factory(self, access_token: str, customer_jwt: str = ""):  # noqa: ARG002
         self.client_calls += 1
+        self.customer_jwts.append(customer_jwt)
         return _research_tool
 
     def model_factory(self, guardrail_config):  # noqa: ARG002
@@ -405,6 +407,22 @@ class TestProperty6CalleeBindsOneIdentityTwoOwners:
         message = {"metadata": {"identity_context": _valid_token(sub)}}
         claims = verify_request_identity(message, verifier=_verifier)
         assert claims["sub"] == sub
+
+    def test_verified_assertion_reaches_the_gateway_client(self) -> None:
+        """The assertion the executor verified is the one the Gateway client
+        presents, so identity-bound tools act for exactly that customer."""
+        token = _valid_token("customer-42")
+        spies = _FactorySpies()
+        executor = _make_executor(spies)
+
+        async def fake_base(self, context, event_queue):  # noqa: ANN001, ARG001
+            self._build_agent_for_context(context.context_id)
+
+        ctx = _Ctx(message={"metadata": {"identity_context": token}}, context_id="ctx-jwt")
+        with _patched(StrandsA2AExecutor, "execute", fake_base):
+            _run(executor.execute(ctx, object()))
+
+        assert spies.customer_jwts == [token]
 
 
 # --- Property 7 -----------------------------------------------------------

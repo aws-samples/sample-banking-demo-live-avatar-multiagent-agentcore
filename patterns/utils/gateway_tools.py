@@ -12,6 +12,38 @@ two copies would silently disable scoping on one path and nothing would say so.
 # Separator the AgentCore Gateway puts between a target name and its tool name.
 GATEWAY_NAME_SEPARATOR = "___"
 
+# Request header that carries the end customer's verified Cognito JWT to the
+# Gateway. Must equal ``customer_identity.IDENTITY_HEADER`` in the tool layer
+# (gateway/layers/identity/python/customer_identity.py) and the header the CDK
+# stack allowlists on each identity-bound Gateway target.
+CUSTOMER_IDENTITY_HEADER = "x-customer-identity-assertion"
+
+
+def gateway_request_headers(access_token: str, customer_jwt: str = "") -> dict[str, str]:
+    """Build the HTTP headers for a Gateway MCP connection.
+
+    ``Authorization`` authenticates the agent's machine client to the Gateway.
+    It says nothing about which customer the call is for. The second header,
+    ``x-customer-identity-assertion``, carries the end customer's verified
+    Cognito user-pool JWT; the Gateway propagates it to identity-bound tools,
+    which re-verify it and take the customer from its ``sub``
+    (gateway/layers/identity/python/customer_identity.py). A tool argument
+    cannot stand in for it: the model writes tool arguments, so anything a
+    prompt can steer would decide whose data a tool reads.
+
+    Callers must pass only a token they verified themselves or that their
+    runtime's JWT authorizer verified. With no such token, pass ``""``: the
+    header is then omitted and identity-bound tools refuse the call instead of
+    guessing a customer.
+    """
+    headers = {"Authorization": f"Bearer {access_token}"}
+    token = (customer_jwt or "").strip()
+    if token.startswith("Bearer "):
+        token = token[len("Bearer ") :].strip()
+    if token:
+        headers[CUSTOMER_IDENTITY_HEADER] = token
+    return headers
+
 
 def bare_tool_name(registered_name: str) -> str:
     """Reduce a registered tool name to the tool itself.

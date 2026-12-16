@@ -103,8 +103,13 @@ async def ping():
 # --- Gateway MCP Client ---
 
 
-def create_gateway_mcp_client(access_token: str) -> MCPClient:
-    """Create MCP client for AgentCore Gateway with OAuth2 authentication."""
+def create_gateway_mcp_client(access_token: str, customer_jwt: str = "") -> MCPClient:
+    """Create MCP client for AgentCore Gateway with OAuth2 authentication.
+
+    `customer_jwt` is the session's verified id token. It is sent as the
+    ``x-customer-identity-assertion`` header so identity-bound tools re-verify
+    it and act only for that customer; ``""`` omits it and those tools refuse.
+    """
     stack_name = os.environ.get("STACK_NAME")
     if not stack_name:
         raise ValueError("STACK_NAME environment variable is required")
@@ -120,7 +125,9 @@ def create_gateway_mcp_client(access_token: str) -> MCPClient:
     # TimeboundMCPClient bounds every gateway tool call with a hard read timeout
     # so a wedged call (POST answered 202, result never streamed) can never hang
     # this agent thread indefinitely.
-    gateway_client = build_timebound_gateway_client(gateway_url, access_token, prefix="gateway")
+    gateway_client = build_timebound_gateway_client(
+        gateway_url, access_token, prefix="gateway", customer_jwt=customer_jwt
+    )
 
     logger.info("[AVATAR] Gateway MCP client created successfully")
     return gateway_client
@@ -359,7 +366,9 @@ async def websocket_handler(websocket: WebSocket, request_context=None):
 
         # Step 2: Create Gateway MCP client
         logger.info("[AVATAR] Step 2: Creating Gateway MCP client...")
-        gateway_client = create_gateway_mcp_client(access_token)
+        # id_token passed verify_user_pool_jwt above (the refusal path returned),
+        # so it is safe to present to the Gateway as the customer's identity.
+        gateway_client = create_gateway_mcp_client(access_token, customer_jwt=id_token)
 
         # Step 3: Create BidiAgent with per-connection persona and voice.
         # Deferred until after sessionStart so UserScopeHook(user_id) gets
