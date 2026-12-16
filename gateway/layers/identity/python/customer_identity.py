@@ -108,13 +108,16 @@ def verified_customer_id(context) -> str:
     fraud-research agent uses: RS256 signature against the pool's JWKS, issuer,
     expiry, and — when configured — the user-pool client the token was issued
     to. Cognito id tokens carry `aud` and access tokens carry `client_id`, so a
-    match on either is accepted.
+    match on either is accepted. A `COGNITO_USER_POOL_CLIENT_ID` that is set but
+    empty is treated as missing config and refused, like an unset issuer.
 
     Raises:
         AuthorizationError: If no assertion was forwarded, or it does not
             verify. The caller turns this into a tool error with no data.
     """
     assertion = propagated_headers(context).get(IDENTITY_HEADER, "")
+    if not isinstance(assertion, str):
+        raise AuthorizationError(f"Caller identity header {IDENTITY_HEADER} is not a string")
     if assertion.startswith("Bearer "):
         assertion = assertion[len("Bearer ") :]
     assertion = assertion.strip()
@@ -128,6 +131,10 @@ def verified_customer_id(context) -> str:
 
     issuer = _user_pool_issuer()
     audience = os.environ.get("COGNITO_USER_POOL_CLIENT_ID")
+    if audience is not None and not audience.strip():
+        raise AuthorizationError(
+            "Cannot verify the caller: COGNITO_USER_POOL_CLIENT_ID is set but empty on this function"
+        )
 
     try:
         signing_key = _get_jwks_client(issuer).get_signing_key_from_jwt(assertion)
@@ -142,7 +149,7 @@ def verified_customer_id(context) -> str:
     except (jwt.PyJWKClientError, jwt.InvalidTokenError) as exc:
         raise AuthorizationError(f"Caller identity JWT failed verification: {exc}") from exc
 
-    if audience:
+    if audience is not None:
         token_aud = claims.get("aud")
         audiences = token_aud if isinstance(token_aud, list) else [token_aud]
         if audience not in audiences and audience != claims.get("client_id"):

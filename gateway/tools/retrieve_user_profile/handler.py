@@ -86,8 +86,8 @@ def _retrieve_profile(customer_id: str) -> str:
 
     `customer_id` is the `sub` of a verified Cognito JWT, so the DynamoDB key is
     never a value the model chose. There is deliberately no lookup by any other
-    key (the old phone_number fallback let a model-supplied digit string select a
-    record, which is the same authorization bypass by a second route).
+    key (the old phone_number fallback would let a model-supplied digit string
+    select another customer's record).
     """
     table = dynamodb.Table(CUSTOMERS_TABLE)
 

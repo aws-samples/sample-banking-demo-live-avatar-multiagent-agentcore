@@ -115,6 +115,21 @@ class TestRefused:
         with pytest.raises(customer_identity.AuthorizationError):
             customer_identity.verified_customer_id(ctx)
 
+    @pytest.mark.parametrize("client_id", ["", "   "])
+    def test_an_empty_client_id_setting_is_refused(self, verified_caller, monkeypatch, client_id):
+        ctx = verified_caller(TOOL, ALICE)
+        monkeypatch.setenv("COGNITO_USER_POOL_CLIENT_ID", client_id)
+
+        with pytest.raises(customer_identity.AuthorizationError):
+            customer_identity.verified_customer_id(ctx)
+
+    @pytest.mark.parametrize("value", [123, ["a.b.c"], {"token": "a.b.c"}])
+    def test_a_non_string_header_value_is_refused(self, verified_caller, lambda_context, value):
+        ctx = _with_header(lambda_context, {customer_identity.IDENTITY_HEADER: value})
+
+        with pytest.raises(customer_identity.AuthorizationError):
+            customer_identity.verified_customer_id(ctx)
+
 
 class TestRequireVerifiedCustomer:
     def test_a_user_id_argument_is_removed_and_the_verified_sub_wins(self, verified_caller):
