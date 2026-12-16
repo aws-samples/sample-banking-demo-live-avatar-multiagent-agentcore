@@ -1,0 +1,4 @@
+# Verifying the forwarded customer identity JWT (RS256 against the Cognito
+# user pool's JWKS) is what makes the caller's identity trustworthy. Same pin as
+# the agent runtimes in patterns/*/requirements.txt.
+PyJWT[crypto]>=2.10.1

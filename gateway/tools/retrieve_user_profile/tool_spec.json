@@ -1,15 +1,10 @@
 [
     {
         "name": "retrieve_user_profile",
-        "description": "Retrieve the current user's profile data from DynamoDB. Returns their full profile including preferences and account details.",
+        "description": "Retrieve the signed-in customer's own profile data from DynamoDB. Takes no arguments: the customer is identified by their verified Cognito identity, not by anything the caller passes, so this tool cannot look up another customer.",
         "inputSchema": {
             "type": "object",
-            "properties": {
-                "user_id": {
-                    "type": "string",
-                    "description": "Authenticated user identifier (injected by runtime)"
-                }
-            },
+            "properties": {},
             "required": []
         }
     }
