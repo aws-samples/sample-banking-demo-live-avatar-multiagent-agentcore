@@ -25,8 +25,9 @@ product image is synthetic or model-generated. Nothing here is real customer dat
 and nothing here is financial advice. The customer profiles the demo seeds into
 DynamoDB — names, emails, partial SSNs, balances — are synthetic fixtures too.
 That bounds what a bug here could expose; it does not change the requirement that
-customer-facing tools authorize every read against the verified caller, which is
-what `gateway/tools/retrieve_user_profile` demonstrates.
+customer-facing tools authorize every read against the verified caller: every
+customer-facing Gateway tool takes the customer from the verified session, never
+from tool arguments (see [docs/kb-isolation.md](docs/kb-isolation.md)).
 
 ### What it is actually demonstrating
 

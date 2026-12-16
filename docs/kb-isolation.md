@@ -49,18 +49,29 @@ the single source of truth for them.
       `services` pipeline.
 
 2. **Every kb_search call must be scoped.** Enforced at read time by
-   `gateway/tools/kb_search/handler.py`. The handler entrypoint refuses any
-   call that lacks a `user_id`, and refuses any call that lacks `pipelines`
-   unless `archive_mode=True` is set. Refused calls return
+   `gateway/tools/kb_search/handler.py`. The user clause comes from the `sub`
+   of the verified user-pool JWT in the propagated
+   `x-customer-identity-assertion` header
+   (`gateway/layers/identity/python/customer_identity.py`); a `user_id` in the
+   tool arguments is discarded. The handler refuses any call without a
+   verifiable assertion (a direct Gateway call with only the machine token, or
+   an agent path with no verified token), and refuses any call that lacks
+   `pipelines` unless `archive_mode=True` is set. Refused calls return
    `{"results": [], "reason": "caller-scope-required"}` — no Bedrock round-trip
-   and no information leak.
+   and no information leak. The other identity-bound tools take the customer
+   the same way and answer `Not authorized` without an assertion.
 
-3. **Scope is populated by the runtime, not the LLM.** Enforced in-process
-   by two Strands `BeforeToolCallEvent` hooks:
+3. **Scope is populated by the runtime, not the LLM.** Every agent path sends
+   the customer's verified JWT to the Gateway in the
+   `x-customer-identity-assertion` header (`utils.gateway_tools.gateway_request_headers`),
+   never a model value. Two Strands `BeforeToolCallEvent` hooks also run
+   in-process:
     - `UserScopeHook` (`patterns/utils/tool_guard.py`) overwrites
       `tool_input["user_id"]` with the verified JWT `sub` claim for every
       tool in `USER_SCOPED_TOOLS`. Any value the LLM supplies is
-      discarded with a warning.
+      discarded with a warning. The tools no longer read that argument, so
+      this is a secondary layer that keeps traces and tool-call cards
+      consistent with the verified caller.
     - `PipelineScopeHook` (`patterns/utils/pipeline_scope.py`) looks up
       the current mode in `MODE_PIPELINE_CONFIG` and injects the
       corresponding `pipelines` list. Archive mode is the one opt-in to
@@ -76,7 +87,8 @@ overwrites both values before the tool runs.
 
 | Threat                                                                     | Control                                                                                                                                                               |
 | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| LLM spoofs `user_id` to read another tenant's docs                         | `UserScopeHook` overwrites on every tool call                                                                                                                         |
+| LLM spoofs `user_id` to read another tenant's docs                         | Identity-bound tools scope by the `sub` of the verified JWT in the propagated `x-customer-identity-assertion` header and discard an argument `user_id`. `UserScopeHook` also overwrites it on every tool call. |
+| Direct Gateway call with only the machine token picks a `user_id`          | No verifiable assertion: `kb_search` returns `caller-scope-required` and the other identity-bound tools answer `Not authorized`.                                     |
 | LLM selects the wrong pipeline to exfiltrate cross-flow content            | `PipelineScopeHook` overwrites on every tool call                                                                                                                     |
 | Missing metadata doc surfaces under every filter (S3 Vectors pass-through) | Ingest fails closed on missing `user_id`. Pre-existing untagged docs remain an operator responsibility — see Runbook below.                                           |
 | Archive mode abused by LLM to escape pipeline scope                        | Archive is signalled by a positive `archive_mode=True` flag the hook sets, not by the LLM. The `is_archive` constructor flag on `PipelineScopeHook` is the only path. |
