@@ -10,7 +10,8 @@ that existed. Nothing asserted the two halves agreed, which is why it survived.
 
 These tests pin the contract from both sides: the writers key on the verified
 caller, the readers query that same key, and every handler refuses loudly when
-the runtime did not supply a user_id rather than filing a record under `user#`.
+the request carries no verified caller identity rather than filing a record
+under `user#`.
 """
 
 import importlib
@@ -104,7 +105,7 @@ class TestImageHistory:
 
         result = module.handler({"limit": 10}, _lambda_context("image_history"))
 
-        assert "user_id" in result["error"]
+        assert "Not authorized" in result["error"]
 
 
 @pytest.mark.parametrize(
@@ -115,7 +116,7 @@ class TestImageHistory:
     ],
 )
 def test_writers_refuse_without_a_verified_caller(tool, event):
-    """A missing user_id must fail visibly, never write to a `user#` partition.
+    """A missing caller identity must fail visibly, never write to a `user#` partition.
 
     open_account returned exactly this for every call before the scope hook was
     fixed, and the Client Advisor narrated success anyway — so the failure has to
@@ -125,4 +126,4 @@ def test_writers_refuse_without_a_verified_caller(tool, event):
     result = module.handler(event, _lambda_context(tool))
 
     payload = result.get("error") or result["content"][0]["text"]
-    assert "user_id" in payload
+    assert "Not authorized" in payload

@@ -97,15 +97,12 @@ class TestFailClosedScopeCheck:
         assert body["results"] == []
         assert body["result_count"] == 0
 
-    def test_handler_refuses_user_id_only_without_archive_mode(self, load_tool, lambda_context, monkeypatch):
+    def test_handler_refuses_user_id_only_without_archive_mode(self, load_tool, verified_caller, monkeypatch):
         mod = load_tool("kb_search")
         monkeypatch.setenv("KNOWLEDGE_BASE_ID", "stub-kb-id")
-        resp = mod.handler(
-            {"query": "test", "user_id": "alice"},
-            self._ctx(lambda_context),
-        )
+        resp = mod.handler({"query": "test"}, verified_caller("kb_search", "alice"))
         body = json.loads(resp["content"][0]["text"])
-        # user_id without pipelines is only allowed in archive mode.
+        # A verified caller without pipelines is only allowed in archive mode.
         assert body["reason"] == "caller-scope-required"
 
     def test_handler_refuses_pipelines_only_without_user_id(self, load_tool, lambda_context, monkeypatch):

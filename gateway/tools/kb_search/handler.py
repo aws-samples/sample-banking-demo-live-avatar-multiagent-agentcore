@@ -9,6 +9,7 @@ import uuid
 from urllib.parse import urlparse
 
 import boto3
+import customer_identity
 from botocore.config import Config
 
 logger = logging.getLogger()
@@ -373,7 +374,6 @@ def handler(event, context):
         if tool_name == "kb_search":
             query = event.get("query", "")
             max_results = event.get("max_results", 5)
-            user_id = event.get("user_id", "")
             pipelines = event.get("pipelines", [])
             # Optional pin to specific research run(s). Injected by
             # PipelineScopeHook, never chosen by the model.
@@ -391,16 +391,22 @@ def handler(event, context):
                 return {"error": "KNOWLEDGE_BASE_ID environment variable not configured"}
 
             # ── Fail-closed scope check ─────────────────────────────────────
-            # The runtime hooks (UserScopeHook + PipelineScopeHook) MUST wire
-            # up user_id and either a concrete pipelines list or archive_mode.
+            # Every search needs a verified caller identity and either a
+            # concrete pipelines list (from PipelineScopeHook) or archive_mode.
             # If either invariant is violated, refuse to return results — this
             # is the single source of truth for tenant + pipeline isolation.
             # S3 Vectors only evaluates filter clauses against documents that
             # have the metadata key present, which means missing-metadata docs
-            # historically leaked to every user. Refusing at this layer shuts
-            # that vector even for legacy/manually-uploaded documents.
-            if not user_id:
-                logger.warning("kb_search: refusing — missing user_id (UserScopeHook not wired?)")
+            # historically leaked to every user. Refusing at this layer covers
+            # legacy and manually uploaded documents too.
+            #
+            # The caller comes from the Gateway-propagated, re-verified
+            # customer JWT. A user_id in the tool arguments is model-produced
+            # and is discarded.
+            try:
+                user_id = customer_identity.require_verified_customer(event, context)
+            except customer_identity.AuthorizationError as e:
+                logger.warning("kb_search: refusing — Not authorized: %s", e)
                 return {"content": [{"type": "text", "text": _empty_result(query, "caller-scope-required")}]}
             if not archive_mode and not pipelines:
                 logger.warning(

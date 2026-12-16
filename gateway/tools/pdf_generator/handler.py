@@ -11,6 +11,7 @@ from io import BytesIO
 from urllib.parse import urlparse
 
 import boto3
+import customer_identity
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
@@ -1178,8 +1179,15 @@ def handler(event, context):
             if not REPORTS_BUCKET:
                 return {"error": "REPORTS_BUCKET environment variable not configured"}
 
+            # The caller comes from the Gateway-propagated, re-verified customer JWT.
+            # A user_id in the tool arguments is model-produced and is discarded.
+            try:
+                user_id = customer_identity.require_verified_customer(event, context)
+            except customer_identity.AuthorizationError as e:
+                logger.warning("pdf_generator: refusing — Not authorized: %s", e)
+                return {"error": f"Not authorized: {e}"}
+
             fmt = event.get("format", "research")
-            user_id = event.get("user_id", "")
 
             # Validate pipeline. Defaults:
             #   fmt=menu     -> "menu"

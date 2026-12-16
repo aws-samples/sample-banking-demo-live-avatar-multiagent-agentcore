@@ -1,2 +1,4 @@
 reportlab>=4.0.0
 Pillow>=10.0.0
+# PyJWT verifies the forwarded customer identity JWT for the shared customer_identity layer module; same pin as patterns/*/requirements.txt.
+PyJWT[crypto]>=2.10.1

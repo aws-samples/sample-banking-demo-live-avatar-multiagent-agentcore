@@ -119,19 +119,19 @@ class TestHandlerGuards:
     def test_refuses_without_a_verified_caller(self, tool, lambda_context):
         resp = tool.handler({}, self._ctx(lambda_context))
 
-        assert "user_id" in resp["error"]
+        assert "Not authorized" in resp["error"]
 
-    def test_reports_a_missing_memory_id(self, tool, lambda_context, monkeypatch):
+    def test_reports_a_missing_memory_id(self, tool, verified_caller, monkeypatch):
         monkeypatch.setattr(tool, "MEMORY_ID", "")
 
-        resp = tool.handler({"user_id": USER}, self._ctx(lambda_context))
+        resp = tool.handler({}, verified_caller("analyze_patterns", USER))
 
         assert "MEMORY_ID" in resp["error"]
 
-    def test_returns_json_content(self, tool, lambda_context, monkeypatch):
+    def test_returns_json_content(self, tool, verified_caller, monkeypatch):
         _stub_tiers(tool, monkeypatch, events=[_event("hello")], records=[_record("a")])
 
-        resp = tool.handler({"user_id": USER}, self._ctx(lambda_context))
+        resp = tool.handler({}, verified_caller("analyze_patterns", USER))
 
         body = json.loads(resp["content"][0]["text"])
         assert body["user_id"] == USER
