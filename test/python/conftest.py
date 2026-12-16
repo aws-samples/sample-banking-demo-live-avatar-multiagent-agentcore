@@ -34,6 +34,14 @@ _MEMORY_LAYER = REPO_ROOT / "gateway" / "layers" / "memory" / "python"
 if str(_MEMORY_LAYER) not in sys.path:
     sys.path.insert(0, str(_MEMORY_LAYER))
 
+# Identity-bound tools import `customer_identity` from the identity layer.
+_IDENTITY_LAYER = REPO_ROOT / "gateway" / "layers" / "identity" / "python"
+if str(_IDENTITY_LAYER) not in sys.path:
+    sys.path.insert(0, str(_IDENTITY_LAYER))
+
+TEST_USER_POOL_ISSUER = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_testpool"
+TEST_USER_POOL_CLIENT_ID = "test-user-pool-client"
+
 
 def _load_tool_handler(tool_name: str) -> ModuleType:
     """Load `gateway/tools/<tool_name>/handler.py` as a standalone module.
@@ -100,4 +108,94 @@ def lambda_context():
             client_context=SimpleNamespace(custom={"bedrockAgentCoreToolName": f"target___{tool_name}"})
         )
 
+    return _factory
+
+
+_SIGNING_KEY = None
+
+
+def _signing_key():
+    """The test user pool's RSA private key, generated once per session (slow)."""
+    global _SIGNING_KEY
+    if _SIGNING_KEY is None:
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        _SIGNING_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return _SIGNING_KEY
+
+
+class _FakeSigningKey:
+    """Mimics the `.key` surface of a `jwt.PyJWKClient` signing key."""
+
+    def __init__(self, key) -> None:
+        self.key = key
+
+
+class _FakePyJWKClient:
+    """Stand-in for `jwt.PyJWKClient` backed by the test user pool's key.
+
+    Only the network key fetch is replaced — `jwt.decode` still performs a real
+    RS256 signature check, so the verification path under test runs for real.
+    """
+
+    def get_signing_key_from_jwt(self, token: str) -> _FakeSigningKey:  # noqa: ARG002
+        return _FakeSigningKey(_signing_key().public_key())
+
+
+@pytest.fixture
+def verified_caller(monkeypatch, lambda_context):
+    """Factory for a Gateway Lambda context carrying a signed identity assertion.
+
+    `verified_caller(tool_name, sub)` returns `lambda_context(tool_name)` with an
+    RS256 user-pool JWT for `sub` in the propagated
+    `x-customer-identity-assertion` header — the Gateway-set channel the model
+    cannot write to. Extra keyword arguments override claims (e.g.
+    `exp=...`, `iss=...`, `aud=...`); a claim set to None is removed. Pass
+    `raw=...` to put a value in the header verbatim, or neither `sub` nor `raw`
+    for a context with no header at all.
+
+    The fixture also points `customer_identity` at the test user pool. Use
+    `verified_caller.sign(claims, key=None)` to build a token directly (pass a
+    different `key` for a signature the pool did not make), and
+    `verified_caller.claims(sub, **overrides)` for the default claim set.
+    """
+    import time
+
+    import customer_identity
+    import jwt
+
+    monkeypatch.setattr(customer_identity, "_get_jwks_client", lambda issuer: _FakePyJWKClient())
+    monkeypatch.setenv("COGNITO_USER_POOL_ISSUER", TEST_USER_POOL_ISSUER)
+    monkeypatch.setenv("COGNITO_USER_POOL_CLIENT_ID", TEST_USER_POOL_CLIENT_ID)
+
+    def claims(sub: str, **overrides: Any) -> dict[str, Any]:
+        merged = {
+            "sub": sub,
+            "iss": TEST_USER_POOL_ISSUER,
+            "aud": TEST_USER_POOL_CLIENT_ID,
+            "exp": int(time.time()) + 300,
+            **overrides,
+        }
+        return {name: value for name, value in merged.items() if value is not None}
+
+    def sign(token_claims: dict[str, Any], key=None) -> str:
+        return jwt.encode(token_claims, key or _signing_key(), algorithm="RS256", headers={"kid": "test-key"})
+
+    def _factory(tool_name: str, sub: str | None = None, *, raw: str | None = None, **claim_overrides: Any):
+        ctx = lambda_context(tool_name)
+        if raw is not None:
+            assertion = raw
+        elif sub is not None:
+            assertion = sign(claims(sub, **claim_overrides))
+        else:
+            return ctx
+        ctx.client_context.custom[customer_identity.PROPAGATED_HEADERS_KEY] = {
+            customer_identity.IDENTITY_HEADER: assertion
+        }
+        return ctx
+
+    _factory.sign = sign
+    _factory.claims = claims
+    _factory.issuer = TEST_USER_POOL_ISSUER
+    _factory.client_id = TEST_USER_POOL_CLIENT_ID
     return _factory

@@ -1,4 +1,5 @@
-# Verifying the forwarded customer identity JWT (RS256 against the Cognito
-# user pool's JWKS) is what makes the caller's identity trustworthy. Same pin as
-# the agent runtimes in patterns/*/requirements.txt.
+# Needed by the shared customer_identity layer module, which verifies the
+# forwarded customer identity JWT (RS256 against the Cognito user pool's JWKS).
+# The layer ships only that module, so each importing tool bundles PyJWT itself.
+# Same pin as the agent runtimes in patterns/*/requirements.txt.
 PyJWT[crypto]>=2.10.1

@@ -13,25 +13,22 @@ The first test sends a model-supplied `{"user_id": "bob-cognito-sub"}` with no
 verified identity attached. It must come back as an authorization error with no
 profile data and no DynamoDB read at all. The rest pin the other half: with a
 verified identity the caller gets their own profile, and a `user_id` in the
-arguments is ignored rather than honoured.
+arguments is ignored rather than honoured. Forged and expired assertions are
+covered against the shared verifier in test_customer_identity.py.
 """
 
 import json
-import time
 
-import jwt as pyjwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
 
-TEST_ISSUER = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_testpool"
-TEST_CLIENT_ID = "test-user-pool-client"
+TOOL = "retrieve_user_profile"
 CUSTOMERS_TABLE = "test-customers"
 
 ALICE = "alice-cognito-sub"
 BOB = "bob-cognito-sub"
 
-# Another customer's profile. Seeded here so a regression would
-# have something to leak — a test against an empty table proves nothing.
+# Another customer's profile. Seeded here so a regression would have something
+# to leak — a test against an empty table proves nothing.
 BOB_PROFILE = {
     "customerId": BOB,
     "name": "Bob Example",
@@ -39,27 +36,6 @@ BOB_PROFILE = {
     "email": "bob@example.com",
 }
 ALICE_PROFILE = {"customerId": ALICE, "name": "Alice Caller", "email": "alice@example.com"}
-
-# RSA key generation is slow; generate once and reuse across tests.
-SIGNING_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-
-
-class _FakeSigningKey:
-    """Mimics the `.key` surface of a `jwt.PyJWKClient` signing key."""
-
-    def __init__(self, key) -> None:
-        self.key = key
-
-
-class _FakePyJWKClient:
-    """Stand-in for `jwt.PyJWKClient` backed by the local fixture key.
-
-    Only the network key fetch is replaced — `jwt.decode` still performs a real
-    RS256 signature check, so the verification path under test runs for real.
-    """
-
-    def get_signing_key_from_jwt(self, token: str) -> _FakeSigningKey:  # noqa: ARG002
-        return _FakeSigningKey(SIGNING_KEY.public_key())
 
 
 class FakeTable:
@@ -93,37 +69,11 @@ def table() -> FakeTable:
 
 @pytest.fixture
 def tool(load_tool, monkeypatch, table):
-    module = load_tool("retrieve_user_profile")
+    module = load_tool(TOOL)
     monkeypatch.setattr(module, "dynamodb", FakeDynamoDB(table))
     monkeypatch.setattr(module, "CUSTOMERS_TABLE", CUSTOMERS_TABLE)
     monkeypatch.setattr(module, "METADATA_TABLE", "")
-    monkeypatch.setattr(module, "_get_jwks_client", lambda issuer: _FakePyJWKClient())
-    monkeypatch.setenv("COGNITO_USER_POOL_ISSUER", TEST_ISSUER)
-    monkeypatch.setenv("COGNITO_USER_POOL_CLIENT_ID", TEST_CLIENT_ID)
     return module
-
-
-def _identity_assertion(sub: str, **overrides) -> str:
-    claims = {
-        "sub": sub,
-        "iss": TEST_ISSUER,
-        "aud": TEST_CLIENT_ID,
-        "exp": int(time.time()) + 300,
-        **overrides,
-    }
-    return pyjwt.encode(claims, SIGNING_KEY, algorithm="RS256", headers={"kid": "test-key"})
-
-
-def _context(tool, lambda_context, assertion: str | None = None):
-    """A Gateway Lambda context, optionally carrying a verified identity.
-
-    The assertion rides in a propagated request header — a channel the Gateway
-    populates and the model cannot write to — not in the tool-call arguments.
-    """
-    ctx = lambda_context("retrieve_user_profile")
-    if assertion is not None:
-        ctx.client_context.custom[tool.PROPAGATED_HEADERS_KEY] = {tool.IDENTITY_HEADER: assertion}
-    return ctx
 
 
 def _body(response: dict) -> dict:
@@ -131,9 +81,9 @@ def _body(response: dict) -> dict:
 
 
 class TestUnverifiedCaller:
-    def test_model_supplied_user_id_without_verified_identity_is_refused(self, tool, lambda_context, table):
+    def test_model_supplied_user_id_without_verified_identity_is_refused(self, tool, verified_caller, table):
         """A model-supplied user_id with no verified identity."""
-        response = tool.handler({"user_id": BOB}, _context(tool, lambda_context))
+        response = tool.handler({"user_id": BOB}, verified_caller(TOOL))
 
         assert "error" in response
         assert "Not authorized" in response["error"]
@@ -142,37 +92,16 @@ class TestUnverifiedCaller:
         assert "Bob Example" not in json.dumps(response)
         assert table.requested_keys == []
 
-    def test_empty_arguments_without_verified_identity_are_refused(self, tool, lambda_context, table):
-        response = tool.handler({}, _context(tool, lambda_context))
-
-        assert "Not authorized" in response["error"]
-        assert table.requested_keys == []
-
-    def test_a_forged_assertion_is_refused(self, tool, lambda_context, table):
-        """A JWT the user pool did not sign must not establish an identity."""
-        forged = pyjwt.encode(
-            {"sub": BOB, "iss": TEST_ISSUER, "aud": TEST_CLIENT_ID, "exp": int(time.time()) + 300},
-            rsa.generate_private_key(public_exponent=65537, key_size=2048),
-            algorithm="RS256",
-        )
-
-        response = tool.handler({"user_id": BOB}, _context(tool, lambda_context, forged))
-
-        assert "Not authorized" in response["error"]
-        assert table.requested_keys == []
-
-    def test_an_expired_assertion_is_refused(self, tool, lambda_context, table):
-        expired = _identity_assertion(ALICE, exp=int(time.time()) - 60)
-
-        response = tool.handler({}, _context(tool, lambda_context, expired))
+    def test_empty_arguments_without_verified_identity_are_refused(self, tool, verified_caller, table):
+        response = tool.handler({}, verified_caller(TOOL))
 
         assert "Not authorized" in response["error"]
         assert table.requested_keys == []
 
 
 class TestVerifiedCaller:
-    def test_verified_caller_gets_their_own_profile(self, tool, lambda_context, table):
-        response = tool.handler({}, _context(tool, lambda_context, _identity_assertion(ALICE)))
+    def test_verified_caller_gets_their_own_profile(self, tool, verified_caller, table):
+        response = tool.handler({}, verified_caller(TOOL, ALICE))
 
         body = _body(response)
         assert body["found"] is True
@@ -180,9 +109,9 @@ class TestVerifiedCaller:
         assert body["profile"] == ALICE_PROFILE
         assert table.requested_keys == [{"customerId": ALICE}]
 
-    def test_a_model_supplied_user_id_cannot_redirect_the_lookup(self, tool, lambda_context, table):
+    def test_a_model_supplied_user_id_cannot_redirect_the_lookup(self, tool, verified_caller, table):
         """Alice is signed in; the model asks for Bob. Alice's profile comes back."""
-        response = tool.handler({"user_id": BOB}, _context(tool, lambda_context, _identity_assertion(ALICE)))
+        response = tool.handler({"user_id": BOB}, verified_caller(TOOL, ALICE))
 
         body = _body(response)
         assert body["user_id"] == ALICE
