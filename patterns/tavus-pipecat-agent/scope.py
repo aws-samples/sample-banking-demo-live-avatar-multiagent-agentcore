@@ -5,6 +5,12 @@ Kept free of Pipecat imports so it can be unit-tested without the heavy
 This mirrors `patterns/livekit-agent`'s `_ScopedGatewayServer` intent: for a
 user-scoped gateway tool, the runtime injects the verified caller `user_id` (and,
 for `kb_search`, the caller's owned pipelines) OVER whatever the model supplied.
+
+Gateway tools now take the customer only from the verified
+``x-customer-identity-assertion`` header and discard an argument ``user_id``, so
+this merge is a secondary agent-side layer: it keeps any ``user_id`` that appears
+in tool input (traces, tool-call cards, any future tool) equal to the verified
+``sub``.
 """
 
 from utils.gateway_tools import USER_SCOPED_TOOLS, bare_tool_name
@@ -14,6 +20,22 @@ from utils.gateway_tools import USER_SCOPED_TOOLS, bare_tool_name
 # without the archive view's fail-open semantics. Mirrors
 # `_ScopedGatewayServer.ALL_PIPELINES`.
 ALL_PIPELINES = ("strategy_research", "market_research", "services")
+
+
+def identity_assertion_from_body(body: object) -> str:
+    """Return the verified id token the offer Lambda put in the session body.
+
+    The Cognito-authorized offer Lambda sets ``identity_context`` to the token
+    its authorizer verified, replacing anything the browser sent. Returns ``""``
+    when it is absent or not a non-empty string, in which case no identity
+    header is sent and identity-bound tools refuse.
+    """
+    if not isinstance(body, dict):
+        return ""
+    value = body.get("identity_context")
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return ""
 
 
 def is_user_scoped(tool_name: str) -> bool:

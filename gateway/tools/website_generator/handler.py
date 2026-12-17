@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from html import escape
 
 import boto3
+import customer_identity
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -736,8 +737,15 @@ def handler(event, context):
         if tool_name != "website_generator":
             return {"error": f"This Lambda only supports 'website_generator', received: {tool_name}"}
 
+        # The caller comes from the Gateway-propagated, re-verified customer JWT.
+        # A user_id in the tool arguments is model-produced and is discarded.
+        try:
+            user_id = customer_identity.require_verified_customer(event, context)
+        except customer_identity.AuthorizationError as e:
+            logger.warning("website_generator: refusing — Not authorized: %s", e)
+            return {"error": f"Not authorized: {e}"}
+
         mode = event.get("mode", "create")
-        user_id = event.get("user_id", "")
 
         if mode == "add_images":
             s3_key = event.get("s3_key", "")

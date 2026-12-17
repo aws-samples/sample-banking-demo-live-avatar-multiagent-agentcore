@@ -31,6 +31,8 @@ from mcp.client.streamable_http import streamablehttp_client
 from strands.tools.mcp import MCPClient
 from strands.tools.mcp.mcp_agent_tool import MCPAgentTool
 
+from utils.gateway_tools import gateway_request_headers
+
 # Hard per-call ceiling for any single Gateway tool invocation. Set well above
 # the slowest legitimate tool (PDF render and Bedrock image generation both
 # finish in well under a minute) so it never truncates real work, while still
@@ -66,6 +68,7 @@ def create_gateway_mcp_client(
     tool_filters: dict | None = None,
     tool_timeout: timedelta = DEFAULT_GATEWAY_TOOL_TIMEOUT,
     client_factory: Callable[..., Any] = TimeboundMCPClient,
+    customer_jwt: str = "",
 ) -> MCPClient:
     """Build a Gateway MCP client with a hard per-tool-call deadline.
 
@@ -77,11 +80,15 @@ def create_gateway_mcp_client(
             ``kb_search`` only).
         tool_timeout: Per-call ceiling applied to every listed tool.
         client_factory: Seam for tests; defaults to ``TimeboundMCPClient``.
+        customer_jwt: The end customer's verified Cognito JWT, sent as the
+            ``x-customer-identity-assertion`` header so identity-bound tools
+            can re-verify it. Pass only a token the caller or its runtime
+            authorizer verified; ``""`` omits the header and those tools refuse.
     """
     return client_factory(
         lambda: streamablehttp_client(
             url=gateway_url,
-            headers={"Authorization": f"Bearer {access_token}"},
+            headers=gateway_request_headers(access_token, customer_jwt),
         ),
         prefix=prefix,
         tool_filters=tool_filters,

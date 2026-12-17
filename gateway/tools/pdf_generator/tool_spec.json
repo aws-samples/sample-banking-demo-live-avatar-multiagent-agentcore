@@ -173,10 +173,6 @@
                     "type": "string",
                     "description": "Catalog title (used when format=services)"
                 },
-                "user_id": {
-                    "type": "string",
-                    "description": "Authenticated user identifier (injected by runtime)"
-                },
                 "pipeline": {
                     "type": "string",
                     "enum": ["strategy_research", "market_research", "services"],

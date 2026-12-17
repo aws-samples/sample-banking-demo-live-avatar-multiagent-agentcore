@@ -28,6 +28,7 @@ import urllib.request
 
 import agentcore_memory
 import boto3
+import customer_identity
 from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 
@@ -222,12 +223,16 @@ def handler(event, context):
         if tool_name != "recall_memories":
             return {"error": f"This Lambda only supports 'recall_memories', received: {tool_name}"}
 
-        user_id = event.get("user_id", "")
         query = event.get("query", "")
         limit = event.get("limit", 10)
 
-        if not user_id:
-            return {"error": "Missing required parameter: user_id"}
+        # The caller comes from the Gateway-propagated, re-verified customer JWT.
+        # A user_id in the tool arguments is model-produced and is discarded.
+        try:
+            user_id = customer_identity.require_verified_customer(event, context)
+        except customer_identity.AuthorizationError as e:
+            logger.warning("recall_memories: refusing — Not authorized: %s", e)
+            return {"error": f"Not authorized: {e}"}
 
         memory_id = os.environ.get("MEMORY_ID", "")
 

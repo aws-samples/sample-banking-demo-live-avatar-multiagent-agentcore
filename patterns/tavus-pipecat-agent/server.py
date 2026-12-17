@@ -9,7 +9,9 @@ FastAPI app takes its place:
   - `POST /start`  — starts one avatar session and returns the Tavus room URL.
 
 Flow: the offer Lambda POSTs `{"createDailyRoom": true, "body": {user_id,
-persona, voiceId}}` (the `createDailyRoom` flag is ignored here). We start a
+persona, voiceId, identity_context}}` (the `createDailyRoom` flag is ignored
+here; `identity_context` is the caller's verified id token, which the session
+presents to the Gateway for identity-bound tools). We start a
 `run_session` task; `TavusTransport` creates the Tavus conversation, and its
 `on_connected` resolves the room URL onto a future. We return
 `{"room_url": "https://tavus.daily.co/<room>"}` to the browser, which joins that

@@ -6,6 +6,7 @@ import logging
 import os
 
 import boto3
+import customer_identity
 from boto3.dynamodb.conditions import Key
 
 logger = logging.getLogger()
@@ -93,11 +94,15 @@ def handler(event, context):
         logger.info(f"Processing tool: {tool_name}")
 
         if tool_name == "image_history":
-            user_id = event.get("user_id", "")
             limit = event.get("limit", 10)
 
-            if not user_id:
-                return {"error": "Missing user_id — runtime hook not wired."}
+            # The caller comes from the Gateway-propagated, re-verified customer JWT.
+            # A user_id in the tool arguments is model-produced and is discarded.
+            try:
+                user_id = customer_identity.require_verified_customer(event, context)
+            except customer_identity.AuthorizationError as e:
+                logger.warning("image_history: refusing — Not authorized: %s", e)
+                return {"error": f"Not authorized: {e}"}
 
             if not METADATA_TABLE:
                 return {"error": "METADATA_TABLE environment variable not configured"}

@@ -42,7 +42,7 @@ from strands.models import BedrockModel
 from strands.tools.mcp import MCPClient
 from utils import a2a_client
 from utils.a2a_client import A2AHopError, map_error_to_hop
-from utils.auth import extract_user_id_from_context, get_gateway_access_token
+from utils.auth import extract_customer_jwt_from_context, extract_user_id_from_context, get_gateway_access_token
 from utils.config_bundle import ConfigBundleHook
 from utils.mcp_client import create_gateway_mcp_client
 from utils.model_limits import clamp_max_tokens
@@ -2951,13 +2951,20 @@ def _build_chatbot_model(requested_model: str, temperature: float, guardrail_kwa
     return _build_model(model_id, temperature=temperature, guardrail_latest_message=True, **guardrail_kwargs)
 
 
-def _create_gateway_mcp_client(access_token: str, tool_filters: dict | None = None) -> MCPClient:
+def _create_gateway_mcp_client(
+    access_token: str, tool_filters: dict | None = None, *, customer_jwt: str = ""
+) -> MCPClient:
     """Create MCP client for AgentCore Gateway with OAuth2 authentication.
 
     `tool_filters` narrows which gateway tools the agent can see, e.g.
     ``{"allowed": [re.compile(r".*kb_search")]}``. Used by the planner, which
     only needs the knowledge-base search and cannot rely on every model coping
     with all seventeen — see `_planner_gateway_filter`.
+
+    `customer_jwt` is the customer's token as verified by this runtime's JWT
+    authorizer. It is sent as the ``x-customer-identity-assertion`` header so
+    identity-bound tools re-verify it and act only for that customer; ``""``
+    omits the header and those tools refuse.
     """
     stack_name = os.environ.get("STACK_NAME")
     if not stack_name:
@@ -2979,6 +2986,7 @@ def _create_gateway_mcp_client(access_token: str, tool_filters: dict | None = No
         access_token,
         prefix="gateway",
         tool_filters=tool_filters,
+        customer_jwt=customer_jwt,
     )
 
     print("[ORCHESTRATOR] Gateway MCP client created successfully")
@@ -3385,13 +3393,7 @@ def _extract_customer_jwt(context: RequestContext) -> str:
     Returns "" when no Authorization header is present, in which case the hop's
     precondition check surfaces the missing assertion.
     """
-    request_headers = getattr(context, "request_headers", None)
-    if not request_headers:
-        return ""
-    auth_header = request_headers.get("Authorization")
-    if not auth_header:
-        return ""
-    return auth_header[len("Bearer ") :] if auth_header.startswith("Bearer ") else auth_header
+    return extract_customer_jwt_from_context(context)
 
 
 def _a2a_error_state(exc: A2AHopError) -> dict:
@@ -3538,7 +3540,7 @@ async def _handle_chatbot(
 
     try:
         access_token = get_gateway_access_token()
-        gateway_client = _create_gateway_mcp_client(access_token)
+        gateway_client = _create_gateway_mcp_client(access_token, customer_jwt=customer_jwt)
 
         guardrail_kwargs = _load_guardrail_params()
         # Bedrock by default; a custom SageMaker-hosted model when
@@ -3963,6 +3965,7 @@ async def _handle_optimize_sample(
     candidate_invoke_id: str,
     candidate_prompt: str,
     candidate_label: str,
+    customer_jwt: str = "",
 ):
     """Run one synthetic Sample_Question through the Baseline then the Candidate.
 
@@ -3999,6 +4002,7 @@ async def _handle_optimize_sample(
                 requested_model=requested_model,
                 system_prompt_override=system_prompt_override,
                 mode="chatbot",
+                customer_jwt=customer_jwt,
             ):
                 if not isinstance(event, dict):
                     continue
@@ -4038,7 +4042,9 @@ async def _handle_optimize_sample(
         yield event
 
 
-async def _run_plan_only(query, user_id, session_id, requested_model="", research_depth="standard", mode: str = ""):
+async def _run_plan_only(
+    query, user_id, session_id, requested_model="", research_depth="standard", mode: str = "", customer_jwt: str = ""
+):
     """Run ONLY the planner phase and emit a ResearchPlan UI component.
 
     The stream ends after emitting the plan — the frontend displays it for
@@ -4097,7 +4103,7 @@ async def _run_plan_only(query, user_id, session_id, requested_model="", researc
         )
         # A second, narrowed client: the pipeline's own client keeps the full
         # toolset for the researcher and synthesizer phases.
-        planner_gateway = _create_gateway_mcp_client(access_token, PLANNER_GATEWAY_FILTER)
+        planner_gateway = _create_gateway_mcp_client(access_token, PLANNER_GATEWAY_FILTER, customer_jwt=customer_jwt)
         agent = _create_agent(
             "planner",
             planner_phase["prompt"],
@@ -4292,6 +4298,7 @@ async def orchestrate(payload: dict, context: RequestContext):
             requested_model,
             system_prompt_override=ARCHIVE_CHAT_PROMPT,
             mode="archive_chat",
+            customer_jwt=customer_jwt,
         ):
             yield event
         return
@@ -4333,6 +4340,7 @@ async def orchestrate(payload: dict, context: RequestContext):
             candidate_invoke_id=payload.get("candidate_model_id", ""),
             candidate_prompt=payload.get("candidate_prompt", ""),
             candidate_label=payload.get("candidate_label", ""),
+            customer_jwt=customer_jwt,
         ):
             yield event
         return
@@ -4340,7 +4348,13 @@ async def orchestrate(payload: dict, context: RequestContext):
     # ── Generic research plan-only: reuses planner (already topic-agnostic) ──
     if mode == "generic_research":
         async for event in _run_plan_only(
-            query, user_id, session_id, requested_model, research_depth, mode="generic_research"
+            query,
+            user_id,
+            session_id,
+            requested_model,
+            research_depth,
+            mode="generic_research",
+            customer_jwt=customer_jwt,
         ):
             yield event
         return
@@ -4373,7 +4387,9 @@ async def orchestrate(payload: dict, context: RequestContext):
 
     # ── Research plan-only mode (default "research"): run planner, emit plan for approval ──
     if mode == "research":
-        async for event in _run_plan_only(query, user_id, session_id, requested_model, research_depth, mode="research"):
+        async for event in _run_plan_only(
+            query, user_id, session_id, requested_model, research_depth, mode="research", customer_jwt=customer_jwt
+        ):
             yield event
         return
 
@@ -4497,6 +4513,7 @@ async def orchestrate(payload: dict, context: RequestContext):
             initial_accumulated=initial_accumulated,
             # Keep the `menu` scope so the PDF is still tagged `services`.
             mode="menu",
+            customer_jwt=customer_jwt,
         ):
             yield event
         return
@@ -5686,7 +5703,7 @@ async def _run_parallel_research(
         try:
             # Per-worker MCP client and memory session: no shared mutable state,
             # so a slow or failing shard cannot corrupt a sibling's session.
-            worker_client = _create_gateway_mcp_client(access_token)
+            worker_client = _create_gateway_mcp_client(access_token, customer_jwt=customer_jwt)
             worker_model = _build_model(
                 model_id,
                 temperature=0.1,
@@ -6154,7 +6171,7 @@ async def _run_pipeline(
     # so each phase can have its own thinking budget.
     try:
         access_token = get_gateway_access_token()
-        gateway_client = _create_gateway_mcp_client(access_token)
+        gateway_client = _create_gateway_mcp_client(access_token, customer_jwt=customer_jwt)
 
         model_id = requested_model or os.environ.get("MODEL_ID", "us.anthropic.claude-sonnet-4-6")
         print(f"[ORCHESTRATOR] Using model: {model_id}")

@@ -148,9 +148,12 @@ aws lambda invoke --function-name <stack>-tool-kb_search \
 # Expected log line:
 #   Retrieving from KB <id> with filter: {'equals': {'key': 'pipeline', 'value': 'menu'}} ...
 
-# Filter by user_id + multiple pipelines -> andAll + in
-# Payload: {"query":"cuisine trends","user_id":"alice","pipelines":["bistro_research","open_research"]}
-# Expected filter:
+# Filter by user + multiple pipelines -> andAll + in
+# The user clause comes from a verified Cognito JWT in
+# client_context.custom.bedrockAgentCorePropagatedHeaders['x-customer-identity-assertion'],
+# never from the payload; without one kb_search returns caller-scope-required.
+# Payload: {"query":"cuisine trends","pipelines":["bistro_research","open_research"]}
+# Expected filter (sub of the verified JWT as the user_id value):
 #   {'andAll': [{'equals': {'key': 'user_id', 'value': 'alice'}},
 #               {'in': {'key': 'pipeline', 'value': ['bistro_research','open_research']}}]}
 

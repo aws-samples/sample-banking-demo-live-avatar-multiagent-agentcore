@@ -12,7 +12,7 @@ of Pipecat imports so it can be tested without the heavy `pipecat-ai` dependency
 
 from __future__ import annotations
 
-from scope import ALL_PIPELINES, is_user_scoped, merge_scope, scope_for
+from scope import ALL_PIPELINES, identity_assertion_from_body, is_user_scoped, merge_scope, scope_for
 
 # Names exactly as the gateway registers them (target___tool), matching
 # gateway_tools.bare_tool_name handling.
@@ -82,3 +82,25 @@ class TestFailClosedByOmission:
         scope = scope_for(KB_SEARCH_TOOL, "")
         assert scope["user_id"] == ""
         assert "pipelines" in scope
+
+
+class TestIdentityAssertionFromBody:
+    """The worker sends the offer Lambda's verified token, or nothing."""
+
+    def test_present_token_is_returned(self):
+        assert identity_assertion_from_body({"identity_context": "verified.jwt.value"}) == "verified.jwt.value"
+
+    def test_missing_token_yields_empty(self):
+        assert identity_assertion_from_body({"user_id": USER_ID}) == ""
+
+    def test_blank_token_yields_empty(self):
+        assert identity_assertion_from_body({"identity_context": "   "}) == ""
+
+    def test_non_string_token_yields_empty(self):
+        assert identity_assertion_from_body({"identity_context": {"sub": USER_ID}}) == ""
+        assert identity_assertion_from_body({"identity_context": 123}) == ""
+
+    def test_non_dict_body_yields_empty(self):
+        assert identity_assertion_from_body(None) == ""
+        assert identity_assertion_from_body("identity_context") == ""
+        assert identity_assertion_from_body(["identity_context"]) == ""

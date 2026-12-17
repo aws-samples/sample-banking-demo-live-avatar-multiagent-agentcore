@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime
 
 import boto3
+import customer_identity
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -208,14 +209,17 @@ def handler(event, context):
             style = event.get("style", "")
             negative_prompt = event.get("negative_prompt", "")
             session_id = event.get("session_id", str(uuid.uuid4())[:8])
-            user_id = event.get("user_id", "")
 
             if not prompt:
                 return {"error": "Missing required parameter: prompt"}
-            # The record is partitioned by the caller, so an absent user_id would
-            # file the image under user# where nothing can find it again.
-            if not user_id:
-                return {"error": "Missing user_id — runtime hook not wired."}
+            # The record is partitioned by the caller (PK=user#{user_id}).
+            # The caller comes from the Gateway-propagated, re-verified customer JWT.
+            # A user_id in the tool arguments is model-produced and is discarded.
+            try:
+                user_id = customer_identity.require_verified_customer(event, context)
+            except customer_identity.AuthorizationError as e:
+                logger.warning("image_generate: refusing — Not authorized: %s", e)
+                return {"error": f"Not authorized: {e}"}
 
             if not IMAGES_BUCKET:
                 return {"error": "IMAGES_BUCKET environment variable not configured"}

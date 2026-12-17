@@ -1,12 +1,27 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+"""Return the *calling customer's own* profile — never one named by the model.
+
+The tool-call arguments in ``event`` are produced by the model, so they cannot
+say who the caller is. The customer is identified instead by
+``customer_identity.require_verified_customer``, which re-verifies the
+customer's Cognito user-pool JWT that the Gateway propagates in the
+``x-customer-identity-assertion`` header and returns its ``sub``. See the
+``customer_identity`` layer module for the mechanism.
+
+Fail closed. With no verifiable assertion the tool returns an authorization
+error and reads nothing — an unauthenticated profile read is never the safer
+default.
+"""
+
 import json
 import logging
 import os
 from decimal import Decimal
 
 import boto3
+import customer_identity
 from botocore.exceptions import ClientError
 
 logger = logging.getLogger()
@@ -17,7 +32,7 @@ CUSTOMERS_TABLE = os.environ.get("CUSTOMERS_TABLE", os.environ.get("DYNAMODB_TAB
 METADATA_TABLE = os.environ.get("METADATA_TABLE", "")
 
 
-def _recent_accounts(user_id: str, limit: int = 10) -> list[dict]:
+def _recent_accounts(customer_id: str, limit: int = 10) -> list[dict]:
     """Applications this caller has opened, newest first.
 
     Without this nothing could read back an account the Client Advisor had just
@@ -35,12 +50,12 @@ def _recent_accounts(user_id: str, limit: int = 10) -> list[dict]:
     try:
         response = dynamodb.Table(METADATA_TABLE).query(
             KeyConditionExpression="PK = :pk AND begins_with(SK, :sk)",
-            ExpressionAttributeValues={":pk": f"user#{user_id}", ":sk": "application#"},
+            ExpressionAttributeValues={":pk": f"user#{customer_id}", ":sk": "application#"},
             ScanIndexForward=False,  # SK carries an ISO timestamp
             Limit=limit,
         )
     except ClientError as e:
-        logger.warning("Could not read accounts for %s: %s", user_id, e)
+        logger.warning("Could not read accounts for %s: %s", customer_id, e)
         return []
 
     return [
@@ -66,53 +81,42 @@ class DecimalEncoder(json.JSONEncoder):
         return super().default(obj)
 
 
-def _retrieve_profile(user_id: str) -> str:
-    """Look up a user profile in DynamoDB."""
+def _retrieve_profile(customer_id: str) -> str:
+    """Look up the profile of `customer_id` — only ever the verified caller.
+
+    `customer_id` is the `sub` of a verified Cognito JWT, so the DynamoDB key is
+    never a value the model chose. There is deliberately no lookup by any other
+    key (the old phone_number fallback would let a model-supplied digit string
+    select another customer's record).
+    """
     table = dynamodb.Table(CUSTOMERS_TABLE)
 
     try:
-        # Try lookup by customerId as primary key (matches DynamoDB table PK)
-        response = table.get_item(Key={"customerId": user_id})
+        response = table.get_item(Key={"customerId": customer_id})
 
         if "Item" in response:
             profile = response["Item"]
             return json.dumps(
                 {
                     "found": True,
-                    "user_id": user_id,
+                    "user_id": customer_id,
                     "profile": profile,
-                    "accounts": _recent_accounts(user_id),
+                    "accounts": _recent_accounts(customer_id),
                 },
                 cls=DecimalEncoder,
             )
 
-        # If not found by user_id, try phone_number as key (legacy support)
-        clean_id = user_id.replace("-", "").strip()
-        if clean_id.isdigit():
-            response = table.get_item(Key={"phone_number": clean_id})
-            if "Item" in response:
-                profile = response["Item"]
-                return json.dumps(
-                    {
-                        "found": True,
-                        "user_id": user_id,
-                        "lookup_key": "phone_number",
-                        "profile": profile,
-                    },
-                    cls=DecimalEncoder,
-                )
-
-        accounts = _recent_accounts(user_id)
+        accounts = _recent_accounts(customer_id)
         return json.dumps(
             {
                 "found": False,
-                "user_id": user_id,
+                "user_id": customer_id,
                 # A caller with no seeded profile may still have opened accounts
                 # in this session — the normal case for a real signed-in user —
                 # so report those rather than only that no profile exists.
                 "accounts": accounts,
                 "message": (
-                    f"No stored profile for user: {user_id}. {len(accounts)} account application(s) on record."
+                    f"No stored profile for user: {customer_id}. {len(accounts)} account application(s) on record."
                 ),
             },
             cls=DecimalEncoder,
@@ -124,7 +128,7 @@ def _retrieve_profile(user_id: str) -> str:
             return json.dumps(
                 {
                     "found": False,
-                    "user_id": user_id,
+                    "user_id": customer_id,
                     "error": f"Table '{CUSTOMERS_TABLE}' not found",
                 }
             )
@@ -135,8 +139,9 @@ def handler(event, context):
     """
     User profile retrieval tool Lambda handler.
 
-    Queries DynamoDB for a user profile by user_id or phone_number.
-    Returns the full profile data or a not-found message.
+    Returns the profile of the *verified caller* — the identity comes from the
+    propagated, cryptographically verified customer JWT, never from `event`.
+    Any identifier the model puts in the tool-call arguments is ignored.
     """
     logger.info(f"Received event: {json.dumps(event)}")
 
@@ -148,15 +153,16 @@ def handler(event, context):
         logger.info(f"Processing tool: {tool_name}")
 
         if tool_name == "retrieve_user_profile":
-            user_id = event.get("user_id", "")
-
-            if not user_id:
-                return {"error": "Missing required parameter: user_id"}
+            try:
+                customer_id = customer_identity.require_verified_customer(event, context)
+            except customer_identity.AuthorizationError as e:
+                logger.warning("Refusing profile read: %s", e)
+                return {"error": f"Not authorized: {e}"}
 
             if not CUSTOMERS_TABLE:
                 return {"error": "CUSTOMERS_TABLE (or DYNAMODB_TABLE_NAME) environment variable not configured"}
 
-            result = _retrieve_profile(user_id)
+            result = _retrieve_profile(customer_id)
             return {"content": [{"type": "text", "text": result}]}
         else:
             return {"error": f"This Lambda only supports 'retrieve_user_profile', received: {tool_name}"}

@@ -74,7 +74,7 @@ def _run(orch, monkeypatch):
     # Shrink the idle timeout so the test exercises the guard in ~1s.
     monkeypatch.setattr(orch, "WORKER_IDLE_TIMEOUT_SEC", 1)
     monkeypatch.setattr(orch, "PARALLEL_PHASE_WALL_CLOCK_SEC", 60)
-    monkeypatch.setattr(orch, "_create_gateway_mcp_client", lambda _t: object())
+    monkeypatch.setattr(orch, "_create_gateway_mcp_client", lambda _t, **_kw: object())
     monkeypatch.setattr(orch, "_build_model", lambda *a, **k: object())
     monkeypatch.setattr(orch, "_payment_prompt_addendum", lambda: "")
 

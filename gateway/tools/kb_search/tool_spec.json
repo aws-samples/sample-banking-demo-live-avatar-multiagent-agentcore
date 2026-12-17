@@ -13,10 +13,6 @@
                     "type": "integer",
                     "description": "Maximum number of results to return (optional, default = 5)"
                 },
-                "user_id": {
-                    "type": "string",
-                    "description": "Authenticated user identifier (injected by runtime)"
-                },
                 "pipelines": {
                     "type": "array",
                     "description": "Optional list of pipeline tags to scope the search to. Valid values: 'strategy_research' (Market Strategy reports), 'market_research' (Market Intelligence / Research Studio reports), 'services' (Services Catalog documents). When omitted or empty, all documents in the KB are searched.",

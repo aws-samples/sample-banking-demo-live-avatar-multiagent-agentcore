@@ -28,6 +28,7 @@ import logging
 import os
 
 import agentcore_memory
+import customer_identity
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -113,10 +114,13 @@ def handler(event, context):
         logger.info(f"Processing tool: {tool_name}")
 
         if tool_name in ("analyze_patterns", "analyze_conversation_patterns"):
-            user_id = event.get("user_id", "")
-
-            if not user_id:
-                return {"error": "Missing user_id — runtime hook not wired."}
+            # The caller comes from the Gateway-propagated, re-verified customer JWT.
+            # A user_id in the tool arguments is model-produced and is discarded.
+            try:
+                user_id = customer_identity.require_verified_customer(event, context)
+            except customer_identity.AuthorizationError as e:
+                logger.warning("analyze_patterns: refusing — Not authorized: %s", e)
+                return {"error": f"Not authorized: {e}"}
 
             if not MEMORY_ID:
                 return {"error": "MEMORY_ID environment variable not configured"}

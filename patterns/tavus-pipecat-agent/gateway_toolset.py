@@ -13,6 +13,11 @@ Owning the tool handler is the only reliable place to do that. With no verified
 `user_id`, scoped tools are not registered at all, so the gateway refuses them
 exactly as it does on the LiveKit path (fail-closed).
 
+Gateway tools now take the customer only from the verified
+`x-customer-identity-assertion` header and discard an argument `user_id`, so
+this merge is a secondary agent-side layer that keeps any `user_id` in tool
+input (traces, tool-call cards, any future tool) equal to the verified `sub`.
+
 Model-facing tool names are the bare suffix (e.g. `kb_search`), mapped back to
 the full gateway name (e.g. `gateway_target___kb_search`) when calling. Bare
 names keep the schema valid for Bedrock/Nova Sonic (no hyphens) and match what

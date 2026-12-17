@@ -24,9 +24,12 @@ Pipeline (Nova Sonic):
       → transport.output()             → Tavus renders the audio as lip-synced video
       → context_aggregator.assistant()
 
-Identity: the caller's verified Cognito `sub` arrives in the session `body`
-(injected server-side by the Cognito-authorized offer endpoint — the browser
-never supplies its own `user_id`).
+Identity: the caller's verified Cognito `sub` (`user_id`) and the verified id
+token itself (`identity_context`) arrive in the session `body`, both injected
+server-side by the Cognito-authorized offer endpoint; the browser never supplies
+either. The token is sent to the Gateway as the `x-customer-identity-assertion`
+header, and identity-bound tools verify it again and take the customer from it.
+Without it those tools refuse.
 """
 
 import asyncio
@@ -50,8 +53,10 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
 from pipecat.services.aws.nova_sonic.llm import AWSNovaSonicLLMService
 from pipecat.transports.tavus.transport import TavusParams, TavusTransport
+from scope import identity_assertion_from_body
 from transcript_forwarders import AgentTranscriptForwarder, UserTranscriptForwarder
 from utils.auth import get_gateway_access_token, get_secret
+from utils.gateway_tools import gateway_request_headers
 from utils.ssm import get_ssm_parameter
 from voice_replica import resolve_replica_id
 
@@ -148,6 +153,7 @@ async def run_session(body: dict, url_future: "asyncio.Future | None" = None) ->
     coroutine keeps running the session.
     """
     user_id, persona, voice_id = _resolve_identity(body)
+    identity_assertion = identity_assertion_from_body(body)
     replica_id = resolve_replica_id(voice_id)
     logger.info(
         "[TAVUS] Session start: user_id={} persona={} voice={} replica={} model={} region={}",
@@ -191,7 +197,7 @@ async def run_session(body: dict, url_future: "asyncio.Future | None" = None) ->
             gateway_url = get_ssm_parameter(f"/{STACK_NAME}/gateway_url")
             access_token = get_gateway_access_token()
             read, write, _ = await stack.enter_async_context(
-                streamablehttp_client(gateway_url, headers={"Authorization": f"Bearer {access_token}"})
+                streamablehttp_client(gateway_url, headers=gateway_request_headers(access_token, identity_assertion))
             )
             mcp_session = await stack.enter_async_context(ClientSession(read, write))
             await mcp_session.initialize()

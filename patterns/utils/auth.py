@@ -164,6 +164,33 @@ def extract_user_id_from_context(context: RequestContext) -> str:
     return extract_user_id_from_token(token)
 
 
+def extract_customer_jwt_from_context(context: RequestContext) -> str:
+    """
+    Return the raw customer JWT from the request context, or ``""``.
+
+    The AgentCore Runtime's JWT authorizer validated this token before the
+    request reached the agent, so it can be forwarded to the Gateway as the
+    ``x-customer-identity-assertion`` header, where each identity-bound tool
+    verifies it again. Returns ``""`` when the headers or the Authorization
+    header are missing, which makes those tools refuse rather than guess.
+    The token is a credential: never log it.
+
+    Args:
+        context (RequestContext): The request context provided by AgentCore
+            Runtime.
+
+    Returns:
+        str: The bearer token without its ``Bearer `` prefix, or ``""``.
+    """
+    request_headers = getattr(context, "request_headers", None)
+    if not request_headers:
+        return ""
+    auth_header = request_headers.get("Authorization") or ""
+    if auth_header.startswith("Bearer "):
+        auth_header = auth_header[len("Bearer ") :]
+    return auth_header.strip()
+
+
 def get_secret(secret_name: str) -> str:
     """
     Fetch a secret value from AWS Secrets Manager.

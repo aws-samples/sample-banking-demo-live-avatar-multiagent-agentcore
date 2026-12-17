@@ -276,6 +276,47 @@ export class Backend extends Stack {
             removalPolicy: RemovalPolicy.DESTROY,
         });
 
+        // Tools that read or write data keyed on the customer. They take that
+        // customer only from the verified user-pool JWT the agent forwards in
+        // this header, never from a tool argument the model can fill in. Keep the
+        // header name in sync with IDENTITY_HEADER in
+        // gateway/layers/identity/python/customer_identity.py and with
+        // patterns/utils/gateway_tools.py.
+        const CUSTOMER_IDENTITY_HEADER = "x-customer-identity-assertion";
+        const customerIdentityTools = new Set([
+            "retrieve_user_profile",
+            "kb_search",
+            "recall_memories",
+            "analyze_patterns",
+            "image_history",
+            "open_account",
+            "pdf_generator",
+            "website_generator",
+            "image_generate",
+        ]);
+
+        // Shared verification of that header. A layer rather than a copy per tool
+        // for the same reason as the memory layer: each tool bundles only its own
+        // directory, and nine copies of an authorization check drifting apart
+        // would be worse than one. PyJWT[crypto] comes from each tool's own
+        // requirements.txt through the pip bundling below.
+        const customerIdentityLayer = new LayerVersion(this, "CustomerIdentityLayer", {
+            layerVersionName: `${stackName}-customer-identity`,
+            code: Code.fromAsset(path.join(repoRoot, "gateway", "layers", "identity"), {
+                exclude: ["__pycache__", "*.pyc"],
+            }),
+            compatibleRuntimes: [LambdaRuntime.PYTHON_3_13],
+            compatibleArchitectures: [Architecture.ARM_64],
+            description: "Verifies the forwarded customer identity JWT for Gateway tools",
+            removalPolicy: RemovalPolicy.DESTROY,
+        });
+
+        const cognitoIssuer = `https://cognito-idp.${this.region}.amazonaws.com/${userPool.userPoolId}`;
+        const customerIdentityEnv: Record<string, string> = {
+            COGNITO_USER_POOL_ISSUER: cognitoIssuer,
+            COGNITO_USER_POOL_CLIENT_ID: userPoolClient.userPoolClientId,
+        };
+
         const commonEnv: Record<string, string> = {
             AWS_ACCOUNT_ID: this.account,
             SESSIONS_TABLE: shared.sessionsTable.tableName,
@@ -368,6 +409,7 @@ export class Backend extends Stack {
             if (!fs.existsSync(toolDir)) continue;
 
             const hasRequirements = fs.existsSync(path.join(toolDir, "requirements.txt"));
+            const usesCustomerIdentity = customerIdentityTools.has(def.dir);
             const toolLogGroup = new LogGroup(this, `ToolLog_${def.dir}`, {
                 logGroupName: `/aws/lambda/${stackName}-tool-${def.dir}`,
                 retention: RetentionDays.ONE_WEEK,
@@ -434,9 +476,17 @@ export class Backend extends Stack {
                 timeout: Duration.seconds(def.timeout),
                 memorySize: def.memory,
                 architecture: Architecture.ARM_64,
-                environment: { ...commonEnv, ...(def.extraEnv || {}) },
+                environment: {
+                    ...commonEnv,
+                    ...(usesCustomerIdentity ? customerIdentityEnv : {}),
+                    ...(def.extraEnv || {}),
+                },
                 logGroup: toolLogGroup,
             });
+
+            if (usesCustomerIdentity) {
+                fn.addLayers(customerIdentityLayer);
+            }
 
             shared.sessionsTable.grantReadWriteData(fn);
             shared.customersTable.grantReadData(fn);
@@ -504,8 +554,6 @@ export class Backend extends Stack {
         }
 
         // ─── AgentCore Gateway ─────────────────────────────────────────
-        const cognitoIssuer = `https://cognito-idp.${this.region}.amazonaws.com/${userPool.userPoolId}`;
-
         const gateway = new CfnGateway(this, "Gateway", {
             name: `${stackName}-gateway`,
             roleArn: gatewayRole.roleArn,
@@ -555,6 +603,17 @@ export class Backend extends Stack {
                     },
                 },
                 credentialProviderConfigurations: [{ credentialProviderType: "GATEWAY_IAM_ROLE" }],
+                // The Gateway forwards an allowlisted request header to a Lambda
+                // target in client_context.custom["bedrockAgentCorePropagatedHeaders"].
+                // Only the identity-bound targets get it: a target sees only the
+                // headers it needs.
+                ...(customerIdentityTools.has(toolDir)
+                    ? {
+                          metadataConfiguration: {
+                              allowedRequestHeaders: [CUSTOMER_IDENTITY_HEADER],
+                          },
+                      }
+                    : {}),
             });
 
             target.addDependency(gateway);

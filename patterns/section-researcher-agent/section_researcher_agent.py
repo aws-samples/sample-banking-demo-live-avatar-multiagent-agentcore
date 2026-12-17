@@ -126,8 +126,13 @@ def section_gateway_access_token() -> str:
     return get_agent_access_token(client_id_param, secret_param)
 
 
-def create_gateway_mcp_client(access_token: str) -> MCPClient:
-    """Create an MCP client for the AgentCore Gateway with OAuth2 auth."""
+def create_gateway_mcp_client(access_token: str, customer_jwt: str = "") -> MCPClient:
+    """Create an MCP client for the AgentCore Gateway with OAuth2 auth.
+
+    `customer_jwt` is the customer assertion this runtime verified. It is sent
+    as the ``x-customer-identity-assertion`` header so identity-bound tools
+    re-verify it; ``""`` omits the header and those tools refuse.
+    """
     stack_name = os.environ.get("STACK_NAME")
     if not stack_name:
         raise ValueError("STACK_NAME environment variable is required")
@@ -140,7 +145,7 @@ def create_gateway_mcp_client(access_token: str) -> MCPClient:
     # TimeboundMCPClient bounds every gateway tool call with a hard read
     # timeout so a wedged call (POST answered 202, result never streamed) can
     # never hang this researcher thread indefinitely.
-    return build_timebound_gateway_client(gateway_url, access_token, prefix="gateway")
+    return build_timebound_gateway_client(gateway_url, access_token, prefix="gateway", customer_jwt=customer_jwt)
 
 
 def _load_guardrail_config() -> dict[str, str] | None:
@@ -229,9 +234,10 @@ def create_section_research_agent(
     user_id: str,
     session_id: str | None = None,
     gateway_token_provider: Callable[[], str] = section_gateway_access_token,
-    gateway_client_factory: Callable[[str], Any] = create_gateway_mcp_client,
+    gateway_client_factory: Callable[..., Any] = create_gateway_mcp_client,
     guardrail_loader: Callable[[], dict[str, str] | None] = _load_guardrail_config,
     model_factory: Callable[[dict[str, str] | None], Any] = _build_model,
+    customer_jwt: str = "",
 ) -> Agent:
     """Construct the section-researcher Strands agent bound to one verified customer.
 
@@ -241,7 +247,7 @@ def create_section_research_agent(
     and the acting-agent id.
     """
     access_token = gateway_token_provider()
-    gateway_client = gateway_client_factory(access_token)
+    gateway_client = gateway_client_factory(access_token, customer_jwt=customer_jwt)
     model = model_factory(guardrail_loader())
 
     return Agent(
@@ -278,7 +284,7 @@ class SectionResearchExecutor(StrandsA2AExecutor):
         *,
         verifier: Callable[[str], dict[str, Any]] = verify_user_pool_jwt,
         gateway_token_provider: Callable[[], str] = section_gateway_access_token,
-        gateway_client_factory: Callable[[str], Any] = create_gateway_mcp_client,
+        gateway_client_factory: Callable[..., Any] = create_gateway_mcp_client,
         guardrail_loader: Callable[[], dict[str, str] | None] = _load_guardrail_config,
         model_factory: Callable[[dict[str, str] | None], Any] = _build_model,
         max_contexts: int = StrandsA2AExecutor.DEFAULT_MAX_CONTEXTS,
@@ -301,7 +307,13 @@ class SectionResearchExecutor(StrandsA2AExecutor):
             raise _to_server_error(exc) from exc
 
         context_id = _get(context, "context_id") or ""
-        self._pending[context_id] = {"user_id": claims["sub"], "session_id": context_id}
+        # customer_jwt is stored only after verify_request_identity accepted it,
+        # so the Gateway client presents a token this runtime has verified.
+        self._pending[context_id] = {
+            "user_id": claims["sub"],
+            "customer_jwt": (read_identity_context(message) or "").strip(),
+            "session_id": context_id,
+        }
         try:
             await super().execute(context, event_queue)
         finally:
@@ -320,6 +332,7 @@ class SectionResearchExecutor(StrandsA2AExecutor):
             gateway_client_factory=self._gateway_client_factory,
             guardrail_loader=self._guardrail_loader,
             model_factory=self._model_factory,
+            customer_jwt=pending.get("customer_jwt", ""),
         )
 
 

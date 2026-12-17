@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime
 
 import boto3
+import customer_identity
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -22,22 +23,27 @@ METADATA_TABLE = os.environ.get("METADATA_TABLE", "")
 def handler(event, context):
     """Submit a synthetic account application / service enrollment.
 
-    Requires `user_id` in the event (injected by UserScopeHook at the runtime
-    layer). The DynamoDB item is partitioned by the caller (PK=user#{user_id})
-    with an `application#{timestamp}#{id}` sort key, so retrieve_user_profile can
-    list one user's applications with a single query — no scan, no cross-user
-    read.
+    The applicant is the verified caller: their identity comes from the
+    customer JWT the Gateway propagates in the client context, never from the
+    tool arguments, and the call is refused without it. The DynamoDB item is
+    partitioned by the caller (PK=user#{user_id}) with an
+    `application#{timestamp}#{id}` sort key, so retrieve_user_profile can list
+    one user's applications with a single query — no scan, no cross-user read.
     """
     try:
         logger.info("Received event: %s", json.dumps(event))
 
-        user_id = event.get("user_id", "")
         products = event.get("products", [])
         notes = event.get("notes", "")
         applicant_name = event.get("applicant_name", "Applicant")
 
-        if not user_id:
-            return {"content": [{"type": "text", "text": "Missing user_id — runtime hook not wired."}]}
+        # The caller comes from the Gateway-propagated, re-verified customer JWT.
+        # A user_id in the tool arguments is model-produced and is discarded.
+        try:
+            user_id = customer_identity.require_verified_customer(event, context)
+        except customer_identity.AuthorizationError as e:
+            logger.warning("open_account: refusing — Not authorized: %s", e)
+            return {"content": [{"type": "text", "text": f"Not authorized: {e} The application was not submitted."}]}
 
         if not products:
             return {"content": [{"type": "text", "text": "No products specified in the application."}]}
